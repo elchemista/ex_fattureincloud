@@ -12,6 +12,7 @@ defmodule ExFattureincloud.Response do
   )
   defstruct [:status, :body, :data, :rate_limit, headers: %{}, pagination: %{}]
 
+  @typedoc "The HTTP response and data extracted from its body and headers."
   @type t :: %__MODULE__{
           status: integer(),
           body: term(),
@@ -20,6 +21,7 @@ defmodule ExFattureincloud.Response do
           pagination: map(),
           rate_limit: RateLimit.t()
         }
+  @typedoc "The result returned by a resource function or HTTP request."
   @type result :: {:ok, t()} | {:error, ExFattureincloud.Error.t()}
 
   @doc "Converts a successful Req response, preserving its envelope, pagination and quota headers."

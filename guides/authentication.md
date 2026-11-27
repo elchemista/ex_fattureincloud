@@ -1,16 +1,14 @@
-# Autenticazione
+# Authentication
 
-## Token manuale
+## Personal access token
 
 ```elixir
 client = ExFattureincloud.new(token: System.fetch_env!("FIC_ACCESS_TOKEN"))
 ```
 
-Il token deve appartenere all'azienda scelta e includere gli scope necessari.
-La libreria non cerca variabili d'ambiente implicitamente e non memorizza token
-nella configurazione globale di un'applicazione multiutente.
-Il token manuale continua a usare questo percorso semplice, senza gestore di
-rinnovo, callback di persistenza o processi aggiuntivi.
+Use a token with access to the selected company and the scopes required by your
+operations. Pass the token explicitly or supply a zero-arity function that reads
+it from your application. The SDK calls that function before each HTTP attempt.
 
 ## Authorization Code Flow
 
@@ -19,73 +17,80 @@ alias ExFattureincloud.OAuth
 
 client = ExFattureincloud.new()
 state = OAuth.generate_state()
-# Salva state nella sessione server dell'utente prima del redirect.
+# Save state in the user's server-side session before redirecting.
 
-url = OAuth.authorization_url(client,
-  client_id: System.fetch_env!("FIC_CLIENT_ID"),
-  redirect_uri: "https://example.com/oauth/fic/callback",
-  scope: ["entity.clients:r", "issued_documents.invoices:a"],
-  state: state
-)
+url =
+  OAuth.authorization_url(client,
+    client_id: System.fetch_env!("FIC_CLIENT_ID"),
+    redirect_uri: "https://example.com/oauth/fic/callback",
+    scope: ["entity.clients:r", "issued_documents.invoices:a"],
+    state: state
+  )
 
-# Nel callback, dopo aver letto code/state dai query params:
+# In the callback, read code and state from the query parameters.
 :ok = OAuth.validate_state(saved_session_state, callback_state)
-# Consuma lo state dalla sessione affinché non sia riutilizzabile.
+# Remove the validated state from the session so it can only be used once.
 
-{:ok, token} = OAuth.exchange_code(client,
-  client_id: System.fetch_env!("FIC_CLIENT_ID"),
-  client_secret: System.fetch_env!("FIC_CLIENT_SECRET"),
-  redirect_uri: "https://example.com/oauth/fic/callback",
-  code: callback_code
-)
+{:ok, token} =
+  OAuth.exchange_code(client,
+    client_id: System.fetch_env!("FIC_CLIENT_ID"),
+    client_secret: System.fetch_env!("FIC_CLIENT_SECRET"),
+    redirect_uri: "https://example.com/oauth/fic/callback",
+    code: callback_code
+  )
 
 authenticated_client = ExFattureincloud.new(token: token.access_token)
 ```
 
-Il redirect URI deve coincidere esattamente con quello registrato. Lo scope è
-una stringa separata da spazi oppure una lista di stringhe. `Scopes.all/0` espone
-i valori ufficiali; scope futuri possono essere inviati senza modificare l'SDK.
+Use the exact redirect URI registered with Fatture in Cloud. The `scope` option
+accepts a space-separated string or a list of strings.
+`ExFattureincloud.Scopes.all/0` lists the scopes in the pinned contract.
+You can pass newer scope strings directly.
+[Provider Authorization Code Flow guide](https://developers.fattureincloud.it/docs/authentication/code-flow/vanilla-code/)
 
-## Refresh esplicito
+## Refresh a token explicitly
 
 ```elixir
 if OAuth.Token.expired?(saved_token) do
-  {:ok, new_token} = OAuth.refresh_token(client,
-    client_id: System.fetch_env!("FIC_CLIENT_ID"),
-    client_secret: System.fetch_env!("FIC_CLIENT_SECRET"),
-    refresh_token: saved_token.refresh_token
-  )
-  # Salva atomicamente entrambi i nuovi token e la scadenza.
+  {:ok, refreshed} =
+    OAuth.refresh_token(client,
+      client_id: System.fetch_env!("FIC_CLIENT_ID"),
+      client_secret: System.fetch_env!("FIC_CLIENT_SECRET"),
+      refresh_token: saved_token.refresh_token
+    )
+
+  token = %{refreshed | refresh_token: refreshed.refresh_token || saved_token.refresh_token}
+  :ok = MyApp.FicCredentials.save_token(connection_id, token)
 end
 ```
 
-`expired?/2` applica un margine predefinito di 60 secondi. Serializza i refresh per
-connessione nella tua applicazione, così richieste concorrenti non usano lo stesso
-refresh token contemporaneamente. Questi helper non avviano cicli in background.
-Una funzione `token: fn -> ... end` permette di leggere il token corrente da un
-archivio gestito dall'applicazione.
+`OAuth.Token.expired?/2` uses a default margin of 60 seconds. Serialize refreshes
+for each OAuth connection and save the access token, refresh token, and expiry
+atomically. When the response omits a refresh token, keep the previous one.
+You can supply a zero-arity token provider to read the current access token
+from application storage.
 
-## Rinnovo gestito con OTP
+## Supervised renewal
 
-`ExFattureincloud.OAuth.TokenManager` è un processo supervisionabile opzionale per
-una singola connessione OAuth. Prima di avviarlo, salva il token iniziale ottenuto
-con `exchange_code/2` o `device_token/2` nell'archivio della tua applicazione:
+`ExFattureincloud.OAuth.TokenManager` coordinates renewal for one OAuth
+connection. Save the initial token from `OAuth.exchange_code/2` or
+`OAuth.device_token/2` before starting the manager.
 
 ```elixir
 :ok = MyApp.FicCredentials.save_token(connection_id, token)
 ```
 
-Il contratto di persistenza è esplicito:
+The two storage callbacks run application code. They follow these contracts.
 
-- `load_token(connection_id)` restituisce `{:ok, %ExFattureincloud.OAuth.Token{}}`
-  oppure `{:error, reason}`. Deve ricostruire anche il refresh token e `expires_at`
-  come Unix timestamp in secondi, non solo l'access token.
-- `save_token(connection_id, token)` salva access token, refresh token e scadenza
-  nella stessa transazione e restituisce `:ok` dopo il commit, oppure
-  `{:error, reason}`. Un ritorno `{:ok, record}` del tuo database va convertito in
-  `:ok` dal callback; la libreria non dipende da Ecto o da uno specifico database.
+- `load: fn -> ... end` returns `{:ok, %ExFattureincloud.OAuth.Token{}}` or
+  `{:error, reason}`. Reconstruct the access token, refresh token, and
+  `expires_at` Unix timestamp in seconds. Include `expires_in` where available
+  so the manager can cap its refresh margin based on the token's lifetime.
+- `save: fn token -> ... end` saves those credentials and the expiry in one
+  transaction. Return `:ok` after commit or `{:error, reason}`. Convert a
+  successful database result such as `{:ok, record}` to `:ok` in your callback.
 
-Aggiungi poi il gestore ai figli del tuo supervisor:
+Add the manager to your supervision tree.
 
 ```elixir
 alias ExFattureincloud.OAuth.TokenManager
@@ -115,89 +120,69 @@ client = TokenManager.client(MyApp.FicTokenManager)
 {:ok, companies} = ExFattureincloud.User.list_user_companies(client)
 ```
 
-Questo esempio usa il nome fisso `MyApp.FicTokenManager` per una connessione. Per
-più connessioni usa nomi distinti, ad esempio tramite `Registry`, senza creare atom
-dai loro ID. Per Device Code Flow ometti `client_secret`.
+Use a unique name per connection, for example through `Registry`. Omit
+`client_secret` for Device Code Flow. Use one manager even if the connection
+covers several companies. Deployments with multiple nodes need a single owner
+per connection or application-provided distributed coordination.
 
-Il gestore carica le credenziali tramite `load` a ogni avvio. Per impostazione
-predefinita pianifica il rinnovo con un timer prima della scadenza; il margine è
-limitato a metà della durata dichiarata del token per evitare rinnovi continui con
-token molto brevi. Con `automatic: false` non viene avviato il timer: la prima
-richiesta che richiede un token vicino alla scadenza avvia il rinnovo.
-
-HTTP e persistenza vengono eseguiti in un `Task`. Il `GenServer` continua a
-rispondere alle richieste di stato, raccoglie i chiamanti concorrenti e condivide
-un solo risultato di rinnovo. I nuovi token vengono usati dal client solo dopo
-che `save` ha restituito `:ok`. `TokenManager.client/1` conserva `base_url`, timeout,
-User-Agent e opzioni Req del client passato al gestore, aggiungendo il provider
-del token corrente.
+The manager loads credentials on startup and schedules a refresh before
+expiration. The refresh margin is capped at half of `expires_in` when a
+positive lifetime is available. With `automatic: false`, the manager refreshes
+on demand. One asynchronous task performs the HTTP request and persistence for
+all concurrent callers. A client returned by `TokenManager.client/1` retains the
+configured HTTP settings and reads the current token from the manager.
 
 ```elixir
 TokenManager.status(MyApp.FicTokenManager)
 # %{status: :ready, expires_at: ..., pending_save?: false}
 
 TokenManager.access_token(MyApp.FicTokenManager)
-# {:ok, "..."} oppure {:error, %ExFattureincloud.Error{kind: :authentication}}
+# {:ok, "..."} or {:error, %ExFattureincloud.Error{kind: :authentication}}
 ```
 
-Se il salvataggio fallisce, il gestore mantiene il token ruotato in memoria e
-riprova solo il salvataggio dopo `retry_interval`; non ripete il refresh con le
-vecchie credenziali. Fino alla persistenza, le richieste ricevono un errore di
-autenticazione. Se il token scade durante questa attesa, prima viene salvato e
-poi viene rinnovato usando il refresh token aggiornato.
+### Renewal failures and recovery
 
-I rifiuti HTTP 403/429 con `Retry-After` rispettano il tempo indicato dal servizio,
-senza accorciarlo su richiesta dei chiamanti. Durante l'attesa un access token
-ancora valido può essere usato. Gli errori di rete, server o protocollo sospendono
-invece il rinnovo con stato `:refresh_failed`: un esito remoto incerto non viene
-ripetuto automaticamente. `invalid_grant` produce `:reauthorization_required` e
-richiede una nuova autorizzazione dell'utente.
+| Situation | Manager behavior |
+| --- | --- |
+| The refresh succeeds but persistence fails | The manager holds the rotated credentials in memory and retries saving after `retry_interval`. Calls return an authentication error while a save is pending. If the pending token expires, the manager saves it before attempting another refresh. |
+| The provider returns HTTP 403 or 429 with `Retry-After` | Renewal waits at least as long as the provider requires. A valid cached access token remains usable. |
+| A network, server, or protocol error leaves the result uncertain | The manager reports `:refresh_failed` and pauses renewal. Reconcile the credentials in your application. |
+| The provider returns `invalid_grant` | The manager reports `:reauthorization_required`. Have the user authorize the connection again. |
 
-Dopo aver riconciliato e salvato le credenziali correnti puoi ricaricarle:
-
-```elixir
-:ok = TokenManager.reload(MyApp.FicTokenManager)
-```
-
-`reload/1` rifiuta di scartare un rinnovo in corso o un token ancora da salvare.
-Per un errore di persistenza ripristina prima l'archivio: il gestore ritenterà il
-salvataggio pendente. Un crash tra il rinnovo remoto e il salvataggio riuscito può
-perdere il token ruotato non ancora persistito; il riavvio legge solo ciò che
-l'applicazione ha effettivamente salvato.
-
-Serve **un gestore per connessione OAuth**, anche se la connessione comprende più
-aziende. Il coordinamento è locale al processo. Su più nodi l'applicazione deve
-eleggere un proprietario unico o fornire coordinamento distribuito: avviare lo
-stesso gestore indipendentemente su ogni nodo non serializza i refresh.
+After saving reconciled credentials, call `TokenManager.reload/1`.
+Reloading is blocked while a refresh or a credential save is pending. Restore
+storage availability and let the manager retry a pending save. If the process
+crashes between remote renewal and successful persistence, it restarts from
+the last stored credentials and may require reauthorization.
 
 ## Device Code Flow
 
-Questo flow richiede abilitazione del fornitore per l'applicazione.
+Fatture in Cloud must enable this flow for your application.
 
 ```elixir
-{:ok, device} = OAuth.device_code(client,
-  client_id: "client-id", scope: ["settings:r"]
-)
-# Mostra user_code e verification_uri all'utente; non mostrare device_code.
+{:ok, device} = OAuth.device_code(client, client_id: "client-id", scope: ["settings:r"])
+
+# Show user_code and verification_uri to the user. Keep device_code server-side.
+poll_interval = device["interval"]
 
 case OAuth.device_token(client, client_id: "client-id", device_code: device["device_code"]) do
   {:ok, token} ->
-    token
+    {:ok, token}
 
-  {:error, %{code: code}} when code in ["authorization_pending", "slow_down"] ->
-    # Pianifica un nuovo tentativo dopo interval; aumentalo per slow_down.
-    {:pending, device["interval"]}
+  {:error, %{code: "authorization_pending"}} ->
+    {:pending, poll_interval}
+
+  {:error, %{code: "slow_down"}} ->
+    {:pending, poll_interval + 5}
 
   {:error, error} ->
     {:error, error}
 end
 ```
 
-Ogni invocazione di `device_token/2` esegue un solo poll. L'helper non avvia processi
-di polling; dopo il consenso puoi affidare il token ottenuto a `TokenManager`.
-`device_code/2` gestisce sia il formato diretto mostrato nelle guide sia quello
-dentro `data` usato dagli helper Go e TypeScript. Per un refresh device ometti
-`client_secret`.
-
-Fonti: [Authorization Code](https://developers.fattureincloud.it/docs/authentication/code-flow/vanilla-code/),
-[Device Code](https://developers.fattureincloud.it/docs/authentication/device-code/).
+Each `OAuth.device_token/2` call makes one poll. Wait for the provider's
+`interval` before the first poll and carry the returned interval forward for
+later polls. Stop polling once the user authorizes, the code expires, or the
+provider returns a terminal error. `OAuth.device_code/2` accepts both flat and
+`data`-enveloped responses. Omit `client_secret` when refreshing a device token.
+[Provider Device Code Flow guide](https://developers.fattureincloud.it/docs/authentication/device-code/), [RFC 8628, section 3.5](https://www.rfc-editor.org/rfc/rfc8628#section-3.5)

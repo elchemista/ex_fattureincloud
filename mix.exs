@@ -1,32 +1,25 @@
 defmodule ExFattureincloud.MixProject do
   use Mix.Project
 
+  alias ExFattureincloud, as: Fic
+
+  @version "0.1.0"
+  @source_url "https://github.com/elchemista/ex_fattureincloud"
+  @docs_url "https://hexdocs.pm/ex_fattureincloud"
+
   @doc false
   @spec project() :: keyword()
   def project do
     [
       app: :ex_fattureincloud,
-      version: "0.1.0",
+      name: "ExFattureincloud",
+      version: @version,
       elixir: "~> 1.16",
-      description: "An Elixir SDK for the Fatture in Cloud REST API v2, built on Req",
-      source_url: "https://github.com/elchemista/ex_fattureincloud",
-      package: [
-        licenses: ["MIT"],
-        links: %{"GitHub" => "https://github.com/elchemista/ex_fattureincloud"},
-        files:
-          ~w(lib priv scripts guides mix.exs .formatter.exs .credo.exs README.md LICENSE CHANGELOG.md THIRD_PARTY_NOTICES.md)
-      ],
-      docs: [
-        main: "readme",
-        extras: [
-          "README.md",
-          "guides/authentication.md",
-          "guides/endpoints.md",
-          "guides/sdk-parity.md",
-          "guides/development.md",
-          "THIRD_PARTY_NOTICES.md"
-        ]
-      ],
+      description: "Independent Elixir SDK for the Fatture in Cloud API v2, built on Req",
+      source_url: @source_url,
+      homepage_url: @source_url,
+      package: package(),
+      docs: docs(),
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
       test_coverage: [
@@ -61,6 +54,52 @@ defmodule ExFattureincloud.MixProject do
   def application do
     [
       extra_applications: [:logger, :crypto, :public_key, :inets]
+    ]
+  end
+
+  defp package do
+    [
+      name: "ex_fattureincloud",
+      maintainers: ["Yuriy Zhar"],
+      licenses: ["MIT"],
+      links: %{
+        "GitHub" => @source_url,
+        "HexDocs" => @docs_url,
+        "Fatture in Cloud API" => "https://developers.fattureincloud.it/"
+      },
+      files: ~w(lib priv guides mix.exs README.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      source_ref: "v#{@version}",
+      canonical: @docs_url,
+      language: "en",
+      extras: [
+        "README.md",
+        "guides/authentication.md",
+        "guides/endpoints.md",
+        "guides/sdk-parity.md",
+        "guides/development.md",
+        "CHANGELOG.md",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      groups_for_modules: [
+        Client: [Fic, Fic.Client, Fic.Response, Fic.Error, Fic.RateLimit],
+        Authentication: [Fic.OAuth, Fic.OAuth.Token, Fic.OAuth.TokenManager, Fic.Scopes],
+        "API helpers": [
+          Fic.API,
+          Fic.Filter,
+          Fic.Operations,
+          Fic.Pagination,
+          Fic.Usage,
+          Fic.Usage.Quota,
+          Fic.Webhook
+        ],
+        Resources: ~r/^ExFattureincloud\./
+      ]
     ]
   end
 

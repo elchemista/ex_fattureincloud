@@ -17,20 +17,36 @@ defmodule ExFattureincloud do
 
   alias ExFattureincloud.{API, Client, Error, Response, Transport}
 
-  @doc "Creates an immutable client. See `ExFattureincloud.Client.new/1`."
-  @spec new(keyword()) :: Client.t()
-  defdelegate new(options), to: Client
+  @doc """
+  Creates an immutable client. See `ExFattureincloud.Client.new/1` for options.
 
-  @doc "Calls an operation by its snake_case atom/string or official OpenAPI operationId."
-  @spec call(Client.t(), atom() | String.t(), keyword()) :: Response.result()
+  To make OAuth requests before you have an access token, create a client
+  with the default options.
+
+      iex> client = ExFattureincloud.new()
+      iex> client.base_url
+      "https://api-v2.fattureincloud.it"
+      iex> client.token
+      nil
+  """
+  @spec new(keyword()) :: Client.t()
+  defdelegate new(options \\ []), to: Client
+
+  @doc """
+  Calls a catalog operation by its snake_case name or OpenAPI operation ID.
+
+  See `ExFattureincloud.API.call/3` for path, query, and request body options.
+  """
+  @spec call(Client.t(), ExFattureincloud.Operations.id(), API.options()) :: Response.result()
   defdelegate call(client, operation, options \\ []), to: API
 
   @doc """
   Makes a request to an API-relative path, including endpoints added after this SDK.
 
-  Options: `:query` (map/keyword), `:body` (JSON value), `:multipart` (Req multipart
-  fields), `:accept` (default `application/json`), `:authenticated` (default `true`).
-  Absolute URLs are rejected.
+  Supply a path starting with `/` and pass parameters separately as `:query`.
+  Pass `:body` for a JSON value or `:multipart` for a list of Req multipart
+  fields. `:accept` defaults to `"application/json"` and `:authenticated`
+  defaults to `true`.
   """
   @spec request(Client.t(), atom(), String.t(), keyword()) :: Response.result()
   defdelegate request(client, method, path, options \\ []), to: Transport

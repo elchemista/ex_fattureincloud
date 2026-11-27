@@ -37,6 +37,7 @@ defmodule ExFattureincloud.OAuthTest do
 
     assert :ok = OAuth.validate_state(state, state)
     assert {:error, :invalid_state} = OAuth.validate_state(state, "wrong")
+    assert {:error, :invalid_state} = OAuth.validate_state("expected", "mismatch")
     assert {:error, :invalid_state} = OAuth.validate_state(nil, nil)
     assert {:error, :invalid_state} = OAuth.validate_state("", "")
     assert OAuth.generate_state() != state
@@ -171,6 +172,41 @@ defmodule ExFattureincloud.OAuthTest do
 
     assert {:ok, %Token{}} =
              OAuth.refresh_token(client, client_id: "app", refresh_token: "refresh")
+  end
+
+  test "device code requests validate the scope and the returned polling interval", %{
+    client: client
+  } do
+    assert {:error, %Error{kind: :validation}} = OAuth.device_code(client, client_id: "app")
+
+    Req.Test.expect(__MODULE__, fn conn ->
+      {:ok, bytes, conn} = read_body(conn)
+      assert Jason.decode!(bytes) == %{"client_id" => "app", "scope" => "settings:r"}
+      Req.Test.json(conn, %{device_code: "device", interval: 0})
+    end)
+
+    assert {:error, %Error{kind: :protocol}} =
+             OAuth.device_code(client, client_id: "app", scope: "settings:r")
+
+    Req.Test.verify!(__MODULE__)
+  end
+
+  for metadata <- [%{refresh_token: 123}, %{token_type: false}] do
+    test "explicit refresh rejects malformed token metadata #{inspect(metadata)}", %{
+      client: client
+    } do
+      Req.Test.expect(__MODULE__, fn conn ->
+        body =
+          Map.merge(%{access_token: "access", expires_in: 3_600}, unquote(Macro.escape(metadata)))
+
+        Req.Test.json(conn, body)
+      end)
+
+      assert {:error, %Error{kind: :protocol}} =
+               OAuth.refresh_token(client, client_id: "app", refresh_token: "previous")
+
+      Req.Test.verify!(__MODULE__)
+    end
   end
 
   test "malformed token and missing local fields are structured errors", %{client: client} do

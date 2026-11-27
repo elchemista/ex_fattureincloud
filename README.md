@@ -1,141 +1,208 @@
 # ExFattureincloud
 
-SDK Elixir per le API REST v2 di **Fatture in Cloud**, basato su Req. Include 124
-operazioni in 17 moduli: le 123 operazioni della specifica ufficiale 2.1.8 e
-`get_api_usage`, documentata successivamente dal fornitore. È una libreria
-indipendente, non uno SDK ufficiale Fatture in Cloud.
+An independent Elixir SDK for the Fatture in Cloud API v2, built on Req. It
+covers 124 operations across 17 resource modules, including the full pinned
+OpenAPI 2.1.8 contract and the Get API Usage endpoint.
 
-Il trasporto è scritto per Elixir; endpoint e scope sono generati dalla specifica
-OpenAPI ufficiale inclusa in `priv/openapi.json`. Autenticazione, filtri e casi di
-serializzazione sono confrontati con gli SDK ufficiali Go, JavaScript e TypeScript. Commit,
-fonti e test corrispondenti sono elencati in [SDK parity](guides/sdk-parity.md).
+[Hex package](https://hex.pm/packages/ex_fattureincloud) ·
+[API reference](https://hexdocs.pm/ex_fattureincloud) ·
+[Quickstart](#quickstart)
 
-## Installazione
+## Installation
 
-Richiede Elixir 1.16 o successivo. La libreria è utilizzabile come dipendenza locale;
-il pacchetto non è ancora pubblicato su Hex.
-
-Nel progetto Phoenix o Elixir che la utilizza:
+ExFattureincloud requires Elixir 1.16 or later. To install the Hex release, add
+the package to `mix.exs` and run `mix deps.get`.
 
 ```elixir
 defp deps do
-  [{:ex_fattureincloud, github: "elchemista/ex_fattureincloud"}]
+  [
+    {:ex_fattureincloud, "~> 0.1.0"}
+  ]
 end
 ```
 
-Esegui `mix deps.get`. Per il token manuale e gli helper OAuth espliciti basta
-creare un client; Req gestisce il pool HTTP. Per il rinnovo OAuth automatico puoi
-aggiungere il processo opzionale `OAuth.TokenManager` al tuo supervision tree.
-Ogni connessione mantiene credenziali proprie.
+Before the first Hex release, install from GitHub with
+`{:ex_fattureincloud, github: "elchemista/ex_fattureincloud"}` or from a local
+checkout with `{:ex_fattureincloud, path: "../ex_fattureincloud"}`.
 
-## Prima chiamata
+## Quickstart
 
 ```elixir
 alias ExFattureincloud.{Clients, IssuedDocuments, User}
 
 client = ExFattureincloud.new(token: System.fetch_env!("FIC_ACCESS_TOKEN"))
 
-{:ok, response} = User.list_user_companies(client)
-companies = response.data["companies"]
+{:ok, companies} = User.list_user_companies(client)
+companies.data["companies"]
 
-{:ok, response} = Clients.list_clients(client, 12345, per_page: 50, page: 1)
-clients = response.data
+# Use a company ID returned for your account.
+company_id = 12_345
 
-{:ok, response} = IssuedDocuments.list_issued_documents(
-  client, 12345, type: :invoice, per_page: 50, sort: "-date"
-)
+{:ok, clients} = Clients.list_clients(client, company_id, per_page: 50)
+{:ok, invoices} = IssuedDocuments.list_issued_documents(client, company_id, type: :invoice)
 ```
 
-`company_id` è sempre esplicito. Tutti i moduli seguono la stessa convenzione:
-`client`, parametri del percorso, body se previsto, opzioni query facoltative.
-Anche un body facoltativo è un argomento esplicito: usa `nil` per ometterlo.
-Le opzioni query accettano keyword list o mappe, con chiavi stringa o atom.
+Resource functions take the client, path parameters in URL order, a body when
+the operation accepts one, and optional query parameters. Use `nil` to omit an
+optional JSON body. Query parameters can be passed as a keyword list or a map.
+See the [endpoint catalog](guides/endpoints.md) for every function.
 
-## Limiti del piano e fatture disponibili
+JSON request bodies use the API's envelope, typically `%{data: %{...}}`.
 
-I limiti vengono letti dall'azienda, senza tabelle commerciali hardcoded:
+```elixir
+{:ok, created} =
+  Clients.create_client(client, company_id, %{
+    data: %{name: "Rossi S.r.l.", type: "company", country: "Italia"}
+  })
+```
+
+The SDK validates path parameters, query options, enums, and numeric bounds.
+The provider validates nested body fields and business rules.
+
+## Responses and errors
+
+```elixir
+case Clients.get_client(client, company_id, 67_890) do
+  {:ok, response} ->
+    response.data        # Resource data with string keys
+    response.body        # Complete response, including warnings and extra fields
+    response.pagination  # Page metadata returned by the API
+    response.rate_limit  # Hourly and monthly quotas, plus Retry-After
+
+  {:error, error} ->
+    error.kind           # :http, :transport, :validation, :authentication, or :protocol
+    error.status         # HTTP status, when available
+    error.code           # API or OAuth error code, when available
+    error.message
+    error.body           # Original error payload, including validation details
+    error.retry_after    # Seconds, including values derived from an HTTP date
+end
+```
+
+JSON values retain their decoded types. Decimal numbers decode as Elixir floats.
+XML responses are strings and empty responses are valid. For invoice totals,
+use the provider's `get_new_issued_document_totals` or
+`get_existing_issued_document_totals` operation. Use
+`ExFattureincloud.unwrap!/1` when you want a successful response or an exception.
+
+## Authentication
+
+For a personal access token, pass the token to `ExFattureincloud.new/1`. A
+zero-arity provider can supply the current token from application storage.
+Each client uses its own credentials.
+
+The SDK supports OAuth Authorization Code, refresh tokens, and Device Code
+Flow. Use the OAuth helpers for application-managed tokens or supervise an
+`ExFattureincloud.OAuth.TokenManager` for scheduled or on-demand renewal. The
+manager shares one in-flight refresh among callers and activates rotated
+credentials after the application's save callback succeeds. See the
+[authentication guide](guides/authentication.md) for complete flows and recovery
+behavior.
+
+## Filters and pagination
+
+```elixir
+alias ExFattureincloud.{Filter, Pagination}
+
+query =
+  Filter.where("name", :contains, "Rossi")
+  |> Filter.and_where("vat_number", :is_not, nil)
+  |> Filter.build()
+
+{:ok, clients} = Clients.list_clients(client, company_id, q: query)
+
+Pagination.stream!(client, :list_issued_documents,
+  path: [company_id: company_id],
+  query: [type: :invoice, per_page: 100, sort: "id"]
+)
+|> Enum.take(150)
+```
+
+Pass the filter string directly as `q` and let Req URL-encode it. The builder
+rejects apostrophes, backslashes, and control characters in string literals.
+You can also supply a raw `q` expression.
+
+Both pagination functions fetch pages as you consume the stream. `stream!/3`
+yields items and raises on a page error. `stream/3` yields `{:ok, item}`, then
+yields one `{:error, error}` and stops on failure. Use a stable sort when records
+can change during pagination.
+
+## Attachments
+
+```elixir
+fields = [
+  filename: "invoice.pdf",
+  attachment:
+    {File.stream!("invoice.pdf"),
+     filename: "invoice.pdf", content_type: "application/pdf"}
+]
+
+{:ok, upload} = IssuedDocuments.upload_issued_document_attachment(client, company_id, fields)
+```
+
+Req streams the file as multipart data. Use the returned upload token in a
+separate request to associate the attachment with a document.
+
+## Plan quotas and API usage
 
 ```elixir
 alias ExFattureincloud.Usage
 
-{:ok, quota} = Usage.documents(client, 12345)
-quota.limit      # es. 3000, valore restituito dal piano
-quota.used       # es. 100
-quota.remaining  # es. 2900
-quota.period     # :annual
+{:ok, quota} = Usage.documents(client, company_id)
+quota.limit
+quota.used
+quota.remaining
 
-{:ok, available?} = Usage.can_create_documents?(client, 12345, 10)
-# true / false / :unknown
-
-{:ok, capacity} = Usage.invoice_capacity(client, 12345, 10)
-capacity.can_create                # combina quota, scadenza e permessi aziendali
-capacity.e_invoice_enabled         # funzione fatturazione elettronica del piano
+{:ok, capacity} = Usage.invoice_capacity(client, company_id, 10)
+capacity.can_create
+capacity.e_invoice_enabled
 capacity.license_expire
-capacity.documents.remaining
 
-{:ok, clients_quota} = Usage.plan(client, 12345, :clients)
-{:ok, api_usage} = Usage.api(client, 12345)
+{:ok, api_usage} = Usage.api(client, company_id)
 api_usage.data["hourly"]["remaining"]
 api_usage.data["monthly"]["remaining"]
 ```
 
-Il limite `documents` è **annuale** e riguarda il contatore documenti del piano,
-non esclusivamente fatture inviate allo SDI; clienti, fornitori e prodotti hanno
-contatori globali. `invoice_capacity/3` esegue due GET. Un dato nullo o assente
-produce `:unknown`, senza assumere un piano illimitato. La verifica è una fotografia
-del momento, non riserva disponibilità. L'invio di una fattura già esistente è
-un'operazione diversa; esito SDI, scope OAuth e validità fiscale del documento
-rimangono da verificare. La scadenza della licenza viene confrontata con la data UTC.
+The annual document quota is the plan's document counter. Client, supplier,
+and product quotas are global and available through `Usage.plan/3`.
+`invoice_capacity/3` makes two GET requests and combines document capacity,
+license status as of the UTC date, and company write permissions. It reports
+electronic invoicing availability separately. Missing counters yield
+`:unknown`. Capacity checks measure current availability and do not reserve it.
+Sending a document through SdI is a separate operation. [Plan management](https://developers.fattureincloud.it/docs/guides/plan-management/)
 
-Per il monitoraggio ordinario usa `response.rate_limit`: leggerlo non consuma
-richieste aggiuntive. `Usage.api/2` consuma quota e il suo consumo è già compreso
-nel contatore restituito. Fonti: [piano e documenti](https://developers.fattureincloud.it/docs/guides/plan-management/),
-[quote API](https://developers.fattureincloud.it/docs/basics/limits-and-quotas/).
+Use `response.rate_limit` to read quota headers from a request you already made.
+`Usage.api/2` makes a request and the returned usage includes that request.
+[API limits and quotas](https://developers.fattureincloud.it/docs/basics/limits-and-quotas/)
 
-## Risposte ed errori
+## Webhooks
 
-```elixir
-case Clients.get_client(client, 12345, 67890) do
-  {:ok, response} ->
-    response.data        # risorsa; chiavi JSON stringa
-    response.body        # envelope completo, inclusi extra/warnings
-    response.pagination  # current_page, last_page, total, ecc.
-    response.rate_limit  # quote orarie/mensili e Retry-After
-
-  {:error, error} ->
-    error.kind           # :http, :transport, :validation, :authentication, :protocol
-    error.status         # es. 422; nil per errori locali/di rete
-    error.code           # codice API oppure errore OAuth
-    error.message
-    error.body           # risposta completa: validation_result, extra, ecc.
-    error.retry_after    # secondi, anche da una data HTTP
-end
-```
-
-Le risposte vuote sono valide. L'XML viene restituito come stringa. Non vengono
-creati atom da input o risposte HTTP. Date, valori nulli, stringhe vuote, zero e
-booleani restano distinti. Non si applicano conversioni automatiche agli importi:
-i numeri JSON decimali sono float Elixir; i calcoli fiscali e gli arrotondamenti
-non appartengono al trasporto. Per i totali usa gli endpoint ufficiali
-`get_new_issued_document_totals` / `get_existing_issued_document_totals`.
-
-I body sono mappe con la struttura ufficiale, **incluso l'envelope**:
+Use `ExFattureincloud.Webhooks` to manage subscriptions and
+`ExFattureincloud.Webhook` to authenticate incoming notifications.
 
 ```elixir
-{:ok, created} = Clients.create_client(client, 12345, %{
-  data: %{name: "Rossi S.r.l.", type: "company", country: "Italia"}
-})
+{:ok, event} =
+  ExFattureincloud.Webhook.verify_event(headers, decoded_json_body,
+    audience: "https://example.com/webhooks/fic",
+    application_id: 123
+  )
 ```
 
-Vengono validati percorso, query obbligatorie, enum e limiti numerici. Le regole
-fiscali e i campi annidati dei body sono validati dal servizio. Le risposte
-mantengono anche campi nuovi, senza scartarli per adattarli a modelli datati.
+The verifier checks the ES256 signature, issuer, audience, application ID,
+expiration, and event ID and subject. It accepts binary and structured
+CloudEvents. Use `public_key: trusted_pem` to supply a trusted replacement key.
+For a verification GET, authenticate the bearer JWT with `Webhook.verify/2`
+and return `Webhook.verification_response(challenge)` with HTTP 200. Read the
+challenge from the header or query parameter configured on the subscription.
+Handle duplicate deliveries and out-of-order events in your application.
+[Provider webhook documentation](https://developers.fattureincloud.it/docs/webhooks/notifications/)
 
-## Retry e configurazione
+## HTTP configuration and telemetry
 
 ```elixir
 client = ExFattureincloud.new(
   token: fn -> MyApp.TokenStore.current_access_token() end,
+  user_agent: "MyApp/1.0",
   max_retries: 2,
   retry_delay: 500,
   max_retry_delay: 30_000,
@@ -144,178 +211,40 @@ client = ExFattureincloud.new(
 )
 ```
 
-Le sole richieste GET/HEAD possono essere ripetute automaticamente per errori di
-rete, HTTP 408/429/500/502/503/504 e HTTP 403 con `Retry-After`.
-Le risposte rispettano `Retry-After`, sia in secondi sia come data HTTP.
-Se l'attesa supera il budget, l'errore viene restituito senza anticipare il retry.
-Le altre risposte temporanee usano backoff esponenziale con jitter.
-`max_retries: 0` disattiva i retry.
+Automatic retries apply to GET and HEAD on network failures, HTTP
+408/429/500/502/503/504, or HTTP 403 with `Retry-After`. The transport honors
+`Retry-After` up to the configured delay budget and otherwise uses exponential
+backoff with jitter for retryable failures. Set `max_retries: 0` to disable
+retries. Write requests, uploads, and OAuth token requests are sent once.
+Redirects are disabled.
 
-**Il trasporto non ripete mai POST, PUT, PATCH e DELETE**, inclusi upload, invio
-SDI e singole chiamate di refresh OAuth. Il gestore OAuth opzionale pianifica un
-nuovo tentativo solo per un rifiuto esplicito con `Retry-After`; gli esiti incerti
-richiedono riconciliazione. I redirect sono disabilitati.
-Non esiste un contatore globale locale: tutte le applicazioni che lavorano sulla
-stessa azienda possono consumarne le quote.
+The default User-Agent is `FattureInCloud/2.1.3/Go-SDK` for compatibility
+with the official Go SDK. The operation selects its Accept header, including
+`text/xml` for invoice XML. Use `ExFattureincloud.request/4` for a relative path
+outside the pinned catalog.
 
-Come richiesto per questa integrazione, lo `User-Agent` predefinito è identico
-a quello dello SDK Go ufficiale: `FattureInCloud/2.1.3/Go-SDK`.
-È configurabile con `user_agent: "NomeApplicazione/1.0"`.
-`Accept` deriva dal contratto: `application/json` oppure `text/xml` per l'XML.
+Every attempt emits `[:ex_fattureincloud, :request, :start]` and
+`[:ex_fattureincloud, :request, :stop]`. A scheduled retry also emits
+`[:ex_fattureincloud, :request, :retry]`. Measurements include `system_time`,
+`duration` in native time units, or `delay` in milliseconds, respectively.
+Metadata includes the operation, method, zero-based attempt, and status or
+outcome when available. HTTP response bodies may contain customer data.
 
-## Filtri e paginazione
+## Documentation and development
 
-```elixir
-alias ExFattureincloud.{Filter, Pagination}
+- [Authentication](guides/authentication.md)
+- [Endpoint catalog](guides/endpoints.md)
+- [Compatibility with the official SDKs](guides/sdk-parity.md)
+- [Development and release](guides/development.md)
+- [Changelog](CHANGELOG.md)
 
-q = Filter.where("name", :contains, "Rossi")
-    |> Filter.and_where("vat_number", :is_not, nil)
-    |> Filter.build()
+Run `mix check`, `mix test --cover --warnings-as-errors`, and `mix quality`
+from a checkout. GitHub Actions runs tests with a 90% coverage threshold, Credo,
+Dialyzer, and the documentation and package checks on Elixir 1.19 / OTP 28 and
+Elixir 1.20 / OTP 29. The contract tests exercise all 124 operations through
+Req using local mocks.
 
-{:ok, response} = Clients.list_clients(client, 12345, q: q)
+## License
 
-Pagination.stream!(client, :list_issued_documents,
-  path: [company_id: 12345],
-  query: [type: :invoice, per_page: 100, sort: "id"]
-)
-|> Enum.take(150)
-```
-
-La paginazione è lazy. `stream!/3` restituisce elementi e solleva un errore in caso
-di fallimento; `stream/3` emette `{:ok, item}` e, al primo errore, un singolo
-`{:error, error}` prima di fermarsi. I link di pagina ricevuti non vengono seguiti
-verso altri host. Imposta un ordinamento stabile se il dataset può cambiare.
-I filtri vanno passati non codificati; Req applica l'encoding URL una sola volta.
-Gli apostrofi/backslash nei literal vengono rifiutati perché la documentazione
-non ne definisce un escaping. Resta disponibile il parametro `q` scritto a mano.
-
-## Allegati
-
-```elixir
-alias ExFattureincloud.IssuedDocuments
-
-fields = [
-  filename: "allegato.pdf",
-  attachment: {File.stream!("/percorso/allegato.pdf"),
-               filename: "allegato.pdf", content_type: "application/pdf"}
-]
-
-{:ok, upload} = IssuedDocuments.upload_issued_document_attachment(client, 12345, fields)
-```
-
-Il contenuto viene inviato in multipart con boundary e dimensione gestiti da Req.
-L'upload restituisce un token: l'associazione al documento avviene in una chiamata
-separata, come negli SDK ufficiali. La libreria non legge l'intero file in memoria.
-
-## OAuth e webhook
-
-Sono disponibili authorization code, refresh token e Device Code Flow. Vedi
-[autenticazione](guides/authentication.md) per esempi completi e gestione dello state.
-Gli helper OAuth espliciti lasciano rinnovo e salvataggio all'applicazione.
-Per coordinarli automaticamente puoi usare `ExFattureincloud.OAuth.TokenManager`:
-
-```elixir
-alias ExFattureincloud.OAuth.TokenManager
-
-# Nel supervision tree, dopo aver salvato il token ottenuto dal callback OAuth:
-children = [
-  {TokenManager,
-   name: MyApp.FicTokenManager,
-   client_id: System.fetch_env!("FIC_CLIENT_ID"),
-   client_secret: System.fetch_env!("FIC_CLIENT_SECRET"),
-   load: fn -> MyApp.FicCredentials.load_token(connection_id) end,
-   save: fn token -> MyApp.FicCredentials.save_token(connection_id, token) end}
-]
-
-{:ok, _supervisor} = Supervisor.start_link(children, strategy: :one_for_one)
-client = TokenManager.client(MyApp.FicTokenManager)
-```
-
-`load` e `save` sono callback obbligatori dell'applicazione: il primo restituisce
-`{:ok, %OAuth.Token{}}`, il secondo salva atomicamente access token, refresh token
-e scadenza e restituisce `:ok` solo dopo il salvataggio. Entrambi possono restituire
-`{:error, reason}`. Il gestore usa un timer per rinnovare prima della scadenza;
-con `automatic: false` rinnova solo quando una richiesta ne ha bisogno.
-Il lavoro HTTP e il salvataggio avvengono in un `Task`, mentre il `GenServer`
-coordina le richieste concorrenti per eseguire un solo rinnovo per connessione.
-`TokenManager.client/1` riutilizza anche la configurazione HTTP del gestore.
-
-Un salvataggio fallito conserva il nuovo token in memoria e riprova solo il
-salvataggio. Errori di rete, server o risposte non valide sospendono il rinnovo;
-`invalid_grant` richiede una nuova autorizzazione. `status/1` espone lo stato senza
-credenziali e `reload/1` ricarica un token riconciliato nell'archivio, rifiutando di
-scartare un rinnovo in corso o un token ancora da salvare. Il gestore non può
-recuperare un token ruotato perso in un crash prima del salvataggio. Usa un solo
-gestore per connessione OAuth, anche se comprende più aziende; su più nodi serve
-un proprietario unico o un coordinamento distribuito dell'applicazione.
-
-Per le subscription usa `ExFattureincloud.Webhooks`; per autenticare le notifiche
-usa `ExFattureincloud.Webhook`:
-
-```elixir
-{:ok, event} = ExFattureincloud.Webhook.verify_event(headers, decoded_json_body,
-  audience: "https://example.com/webhooks/fic", application_id: 123
-)
-```
-
-La verifica usa JWT ES256, chiave pubblica del fornitore, issuer, audience, app ID,
-scadenza e corrispondenza di event ID/subject. Supporta CloudEvents binary e
-structured. Per una rotazione puoi passare `public_key: trusted_pem`.
-Per il GET di verifica autentica prima il JWT con `Webhook.verify/2`, poi restituisci
-`Webhook.verification_response(challenge)` con HTTP 200. Il challenge è in header
-o query secondo la subscription. Deduplicazione e persistenza degli eventi
-restano nell'applicazione; la consegna può ripetersi o arrivare fuori ordine.
-
-## Osservabilità
-
-Eventi Telemetry: `[:ex_fattureincloud, :request, :start | :stop | :retry]`.
-`start` include `system_time`, `stop` include `duration` in unità native,
-`retry` include `delay` in millisecondi. I metadata comprendono operazione,
-metodo, tentativo da zero, stato ed esito dove disponibili; non contengono URL,
-token, parametri, body o ID aziendali. Gli eventi sono per singolo tentativo.
-Client, errori e token OAuth escludono i dati sensibili da `Inspect`.
-Le risposte HTTP complete possono contenere dati personali: gestiscile nel tuo logger.
-
-## Catalogo e manutenzione
-
-- [Tutte le funzioni disponibili](guides/endpoints.md)
-- [Confronto con Go, JavaScript e TypeScript](guides/sdk-parity.md)
-- [Sviluppo, generazione e verifiche](guides/development.md)
-- [Specifiche ufficiali](https://github.com/fattureincloud/openapi-fattureincloud)
-- [Documentazione API ufficiale](https://developers.fattureincloud.it/)
-
-Gli endpoint nuovi possono essere raggiunti con `ExFattureincloud.request/4` usando
-un percorso relativo e le opzioni `query`, `body`, `multipart`, `accept`.
-La copertura è verificata offline sul contratto incluso. L'esecuzione con un
-account reale richiede token, scope e piano adeguati; non è stata effettuata su
-un'azienda reale durante lo sviluppo.
-
-Per sviluppare la libreria usa `mix check` per compilazione e test in ambiente
-`test`, e `mix quality` per compilazione, Credo strict e Dialyzer in ambiente `dev`.
-Credo e Dialyxir sono dipendenze **solo `:dev`**; Req.Test, Plug e OpenApiSpex
-servono ai test, senza aggiungere validatori OpenAPI al client di produzione.
-
-I test contrattuali attraversano Req e validano richieste e risposte simulate per
-tutte le 124 operazioni, leggendo gli schemi JSON versionati indipendentemente dal
-catalogo generato dell'SDK. Il controllo dei tipi JSON impedisce che un cast da
-stringa a numero nasconda errori di serializzazione. Le 26 incoerenze note degli
-esempi ufficiali sono registrate in una baseline legata agli hash delle sorgenti;
-gli schemi originali restano invariati. Puoi eseguire soltanto questi controlli con:
-
-```sh
-mix test --only contract --warnings-as-errors
-```
-
-La CI esegue test e coverage minima del **90%** su **Elixir 1.19/OTP 28** e
-**Elixir 1.20/OTP 29**, con job separati di Credo strict e Dialyzer per entrambe le
-combinazioni. Elixir 1.16/OTP 26 conserva un controllo di compatibilità sui test.
-Sono inclusi rigenerazione del contratto, documentazione senza warning, build del
-pacchetto e avvio isolato in produzione, senza credenziali o chiamate al servizio.
-Cache, artifact, permessi e dettagli dei controlli sono descritti nella
-[guida di sviluppo](guides/development.md).
-
-## Licenza
-
-MIT. Le specifiche e i riferimenti agli SDK mantengono i rispettivi crediti in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
+MIT. See [third-party notices](THIRD_PARTY_NOTICES.md) for the upstream OpenAPI
+contract and SDK references.

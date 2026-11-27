@@ -20,6 +20,12 @@ def string(value):
     return json.dumps(value, ensure_ascii=False).replace("#{", r"\#{")
 
 
+def doc_attribute(value):
+    escaped = value.replace("\\", "\\\\").replace("#{", r"\#{").replace('"""', r'\"""')
+    lines = "\n".join(f"  {line}" if line else "" for line in escaped.splitlines())
+    return '  @doc """\n' + lines + '\n  """\n'
+
+
 def literal(value):
     if value is None:
         return "nil"
@@ -36,17 +42,29 @@ def literal(value):
     raise TypeError(value)
 
 
+def describe_query(parameter):
+    details = [parameter["type"]] if parameter["type"] else []
+    if parameter["required"]:
+        details.append("required")
+    if parameter["enum"]:
+        details.append("one of " + ", ".join(f"`{json.dumps(value)}`" for value in parameter["enum"]))
+    for bound in ("minimum", "maximum"):
+        if parameter[bound] is not None:
+            details.append(f"{bound} {parameter[bound]}")
+    return f"* `:{parameter['name']}`" + (" (" + ", ".join(details) + ")" if details else "")
+
+
 def generate():
     spec = json.loads((ROOT / "priv/openapi.json").read_text())
     extensions = json.loads((ROOT / "priv/openapi-extensions.json").read_text())
     modules = collections.defaultdict(list)
     catalogue = []
-    docs = ["# Endpoint disponibili", "", "Generato da `scripts/generate.py`. Non modificare manualmente.", "",
-            "Ogni funzione riceve `client`, i parametri del percorso nell'ordine indicato,",
-            "il body (se previsto) e infine `opts \\\\ []` per i parametri query.", "",
-            "I body JSON mantengono l'envelope ufficiale, es. `%{data: %{name: \"Rossi\"}}`.",
-            "Per gli upload il body è una lista di campi multipart Req.", "",
-            "| Modulo | Funzione e argomenti dopo client | HTTP | Percorso |",
+    docs = ["# Endpoint catalog", "",
+            "Each function takes the client, the path arguments in URL order, a",
+            "body when applicable, and optional query parameters as a keyword list or map.", "",
+            'Send JSON bodies with the provider\'s envelope, such as `%{data: %{name: "Rossi"}}`.',
+            "Use `nil` to omit an optional JSON body. For uploads, pass Req multipart fields.", "",
+            "| Module | Function and arguments after client | HTTP | Path |",
             "| --- | --- | --- | --- |"]
 
     def resolve(obj):
@@ -78,7 +96,8 @@ def generate():
                                   type=schema.get("type"), enum=schema.get("enum", []),
                                   minimum=schema.get("minimum", 1 if p["name"] == "page" else None),
                                   maximum=schema.get("maximum")))
-            content = resolve(op.get("requestBody", {})).get("content", {})
+            request_body = resolve(op.get("requestBody", {}))
+            content = request_body.get("content", {})
             accepts = []
             for status, response in op.get("responses", {}).items():
                 if str(status).startswith("2"):
@@ -89,42 +108,60 @@ def generate():
             call_options = "path: [" + ", ".join(f"{p}: {p}" for p in path_params) + "], query: opts"
             if content:
                 call_options += f", {'multipart' if body == 'multipart' else 'body'}: body"
-            info = op.get("description", op.get("summary", name)).replace('"""', "'''")
-            query_doc = "\n\nQuery options: " + ", ".join(
-                f"`:{q['name']}`" + (" (required)" if q["required"] else "") for q in query) if query else ""
-            doc = info + query_doc + f"\n\nOfficial operation: `{op['operationId']}`."
-            types = ["ExFattureincloud.Client.t()"] + ["integer() | String.t()"] * len(path_params)
+            info = op.get("description", op.get("summary", name)).strip()
+            doc = info + f"\n\nSends `{method.upper()} {path}` (`{op['operationId']}`)."
+            if body == "multipart":
+                doc += "\n\nPass a list of Req multipart fields as the body."
+            if body == "json":
+                doc += "\n\nPass the JSON body with the provider's envelope."
+                if not request_body.get("required", False):
+                    doc += " Use `nil` to omit it."
+            if query:
+                doc += "\n\n## Query options\n\n" + "\n".join(map(describe_query, query))
+            types = ["Client.t()"] + ["API.path_parameter()"] * len(path_params)
             if content:
                 types += ["list()" if body == "multipart" else "map() | nil"]
-            types += ["keyword() | map()"]
-            modules[module].append(f'  @doc {string(doc)}\n  @spec {name}({", ".join(types)}) :: ExFattureincloud.Response.result()\n'
-                                   f'  def {name}(client, {", ".join(args)}), do: ExFattureincloud.API.call(client, :{name}, {call_options})\n')
+            types += ["API.parameters()"]
+            modules[module].append(doc_attribute(doc) +
+                                   f'  @spec {name}({", ".join(types)}) :: Response.result()\n'
+                                   f'  def {name}(client, {", ".join(args)}), do: API.call(client, :{name}, {call_options})\n')
             meta = dict(operation_id=op["operationId"], path=path, path_params=path_params,
                         query=query, paginated=any(q["name"] == "page" for q in query),
-                        module=module, accept=accept, body_required=op.get("requestBody", {}).get("required", False))
+                        module=module, accept=accept, body_required=request_body.get("required", False))
             entry = literal(meta)[:-1] + f", id: :{name}, method: :{method}, body: :{body}" + "}"
             catalogue.append(entry)
             signature = ", ".join(path_params + (["body"] if content else []) + ["opts"])
-            docs.append(f"| `{module}` | `{name}({signature})` | {method.upper()} | `{path}` |")
+            docs.append(f"| `ExFattureincloud.{module}` | `{name}({signature})` | {method.upper()} | `{path}` |")
 
     files = {}
     for module, functions in modules.items():
         filename = snake(module) + ".ex"
         files["lib/ex_fattureincloud/resources/" + filename] = (
             f"# Generated by scripts/generate.py. Do not edit.\ndefmodule ExFattureincloud.{module} do\n"
-            f'  @moduledoc "Fatture in Cloud {module} endpoints. See the README for client configuration and response conventions."\n\n'
+            f'  @moduledoc "Operations in the Fatture in Cloud {module} resource."\n\n'
+            "  alias ExFattureincloud.{API, Client, Response}\n\n"
             + "\n".join(functions) + "end\n")
 
     files["lib/ex_fattureincloud/operations.ex"] = (
         '# Generated by scripts/generate.py. Do not edit.\ndefmodule ExFattureincloud.Operations do\n'
-        '  @moduledoc "Pinned OpenAPI operation catalogue, including documented extensions."\n'
+        '  @moduledoc "Operation metadata from the pinned OpenAPI specification and documented extensions."\n\n'
+        '  @typedoc "A snake_case atom or string, or an official OpenAPI operation ID."\n'
+        '  @type id :: atom() | String.t()\n\n'
+        '  @typedoc "Validation rules for one query parameter."\n'
+        '  @type query_parameter :: %{name: String.t(), required: boolean(), type: String.t() | nil,\n'
+        '    enum: [term()], minimum: number() | nil, maximum: number() | nil}\n\n'
+        '  @typedoc "HTTP method, path template, parameters and accepted media type for an operation."\n'
+        '  @type descriptor :: %{id: atom(), operation_id: String.t(), path: String.t(),\n'
+        '    path_params: [String.t()], query: [query_parameter()], paginated: boolean(),\n'
+        '    module: String.t(), accept: String.t(), body_required: boolean(),\n'
+        '    method: :get | :post | :put | :patch | :delete, body: :none | :json | :multipart}\n\n'
         '  @operations [\n' + ",\n".join(catalogue) + '\n]\n'
         '  @lookup Map.new(@operations, &{Atom.to_string(&1.id), &1})\n'
         '  @official Map.new(@operations, &{&1.operation_id, &1})\n'
         '  @doc "All supported operation descriptors."\n'
-        '  @spec all() :: [map()]\n  def all, do: @operations\n'
-        '  @doc "Finds an operation without converting user input to atoms."\n'
-        '  @spec get(atom() | String.t()) :: map() | nil\n'
+        '  @spec all() :: [descriptor()]\n  def all, do: @operations\n'
+        '  @doc "Finds an operation by name or returns `nil` when no operation matches."\n'
+        '  @spec get(term()) :: descriptor() | nil\n'
         '  def get(id) when is_atom(id), do: get(Atom.to_string(id))\n'
         '  def get(id) when is_binary(id), do: @lookup[id] || @official[id]\n'
         '  def get(_), do: nil\nend\n')

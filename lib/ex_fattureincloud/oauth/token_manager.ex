@@ -54,8 +54,21 @@ defmodule ExFattureincloud.OAuth.TokenManager do
   alias ExFattureincloud.OAuth.Token
   alias ExFattureincloud.OAuth.TokenManager.State
 
+  @typedoc "The PID or registered name of a running token manager."
   @type server :: GenServer.server()
+  @typedoc "A current access token or a structured authentication error."
   @type token_result :: {:ok, String.t()} | {:error, Error.t()}
+  @typedoc "The current renewal state, cached token expiry, and pending-save flag."
+  @type status :: %{
+          status:
+            :ready
+            | :persistence_failed
+            | :rate_limited
+            | :refresh_failed
+            | :reauthorization_required,
+          expires_at: integer(),
+          pending_save?: boolean()
+        }
   @option_names [
     :name,
     :id,
@@ -77,7 +90,7 @@ defmodule ExFattureincloud.OAuth.TokenManager do
     end
   end
 
-  @doc "Supervisor child specification; :id or :name allows multiple connections."
+  @doc "Returns a child specification. Set a distinct `:id` or `:name` for each connection."
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(options) do
     %{
@@ -103,11 +116,11 @@ defmodule ExFattureincloud.OAuth.TokenManager do
     |> Map.put(:token, fn -> access_token(server) end)
   end
 
-  @doc "Returns status, expiry and pending-save information without credentials."
-  @spec status(server()) :: map()
+  @doc "Returns the renewal state, expiry, and pending-save flag without credentials."
+  @spec status(server()) :: status()
   def status(server), do: GenServer.call(server, :status)
 
-  @doc "Reloads persisted credentials; refuses to discard an in-flight or unsaved token."
+  @doc "Reloads persisted credentials when no refresh or save is pending."
   @spec reload(server()) :: :ok | {:error, Error.t()}
   def reload(server), do: GenServer.call(server, :reload)
 
@@ -258,10 +271,11 @@ defmodule ExFattureincloud.OAuth.TokenManager do
   defp perform(state, :refresh) do
     options = Keyword.put(state.oauth, :refresh_token, state.token.refresh_token)
 
-    with {:ok, token} <- OAuth.refresh_token(state.client, options),
-         {:ok, token} <- refresh_credentials(token, state.token) do
-      persist(state.save, token, :refresh)
-    else
+    case OAuth.refresh_token(state.client, options) do
+      {:ok, refreshed} ->
+        token = %{refreshed | refresh_token: refreshed.refresh_token || state.token.refresh_token}
+        persist(state.save, token, :refresh)
+
       {:error, error} ->
         {:refresh_error, error}
     end
@@ -270,17 +284,6 @@ defmodule ExFattureincloud.OAuth.TokenManager do
   catch
     kind, reason -> {:failed, authentication_error(:refresh_failed, {kind, reason})}
   end
-
-  @spec refresh_credentials(Token.t(), Token.t()) :: {:ok, Token.t()} | {:error, Error.t()}
-  defp refresh_credentials(%Token{refresh_token: nil} = token, previous),
-    do: {:ok, %{token | refresh_token: previous.refresh_token}}
-
-  defp refresh_credentials(%Token{refresh_token: value} = token, _previous)
-       when is_binary(value) and value != "",
-       do: {:ok, token}
-
-  defp refresh_credentials(_token, _previous),
-    do: {:error, %Error{kind: :protocol, message: "invalid OAuth refresh token response"}}
 
   @spec persist(function(), Token.t(), :pending | :refresh) :: tuple()
   defp persist(save, token, source) do
@@ -416,7 +419,7 @@ defmodule ExFattureincloud.OAuth.TokenManager do
   @spec monotonic_now() :: integer()
   defp monotonic_now, do: System.monotonic_time(:millisecond)
 
-  @spec public_status(State.t()) :: map()
+  @spec public_status(State.t()) :: status()
   defp public_status(state),
     do: %{
       status: state.status,

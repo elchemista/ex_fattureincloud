@@ -4,12 +4,17 @@ defmodule ExFattureincloud.OAuth.Token do
   @enforce_keys [:access_token, :expires_at]
   defstruct [:access_token, :refresh_token, :token_type, :expires_at, :expires_in]
 
+  @typedoc """
+  OAuth credentials. `expires_at` is a Unix timestamp and `expires_in` is a
+  lifetime, both in seconds. Restored tokens can omit `expires_in` and
+  `token_type`.
+  """
   @type t :: %__MODULE__{
           access_token: String.t(),
           refresh_token: String.t() | nil,
-          token_type: String.t(),
+          token_type: String.t() | nil,
           expires_at: integer(),
-          expires_in: pos_integer()
+          expires_in: pos_integer() | nil
         }
 
   @doc "True if the token expires within the given safety margin (default 60 seconds)."
@@ -52,7 +57,12 @@ defmodule ExFattureincloud.OAuth do
 
   def validate_state(_, _), do: {:error, :invalid_state}
 
-  @doc "Builds the browser redirect URL. Requires client_id, redirect_uri, scope, state."
+  @doc """
+  Builds the URL for the Authorization Code Flow browser redirect.
+
+  Requires `:client_id`, the registered `:redirect_uri`, a `:scope` string or
+  list, and the `:state` returned by `generate_state/0`.
+  """
   @spec authorization_url(Client.t(), keyword()) :: String.t()
   def authorization_url(%Client{} = client, options) do
     for key <- [:client_id, :redirect_uri, :state] do
@@ -71,7 +81,7 @@ defmodule ExFattureincloud.OAuth do
     client.base_url <> "/oauth/authorize?" <> URI.encode_query(params)
   end
 
-  @doc "Exchanges a code. Requires client_id, client_secret, redirect_uri, code."
+  @doc "Exchanges an authorization code using `:client_id`, `:client_secret`, `:redirect_uri`, and `:code`."
   @spec exchange_code(Client.t(), keyword()) :: {:ok, Token.t()} | {:error, Error.t()}
   def exchange_code(client, options) do
     token_request(client, "authorization_code", options, [
@@ -82,13 +92,18 @@ defmodule ExFattureincloud.OAuth do
     ])
   end
 
-  @doc "Refreshes tokens. Omit client_secret only for a device-code application."
+  @doc """
+  Refreshes the access token using `:client_id` and `:refresh_token`.
+
+  Pass `:client_secret` for Authorization Code Flow. If the response omits a
+  refresh token, keep the previous refresh token when persisting the result.
+  """
   @spec refresh_token(Client.t(), keyword()) :: {:ok, Token.t()} | {:error, Error.t()}
   def refresh_token(client, options) do
     token_request(client, "refresh_token", options, [:client_id, :refresh_token], [:client_secret])
   end
 
-  @doc "Requests a device code; accepts both enveloped and flat provider responses."
+  @doc "Requests a device code using `:client_id` and `:scope`, returning the provider's data as a map."
   @spec device_code(Client.t(), keyword()) :: {:ok, map()} | {:error, Error.t()}
   def device_code(client, options) do
     with {:ok, fields} <- fields(options, [:client_id], []),
@@ -108,7 +123,7 @@ defmodule ExFattureincloud.OAuth do
     end
   end
 
-  @doc "Makes one device-token poll. Requires client_id and device_code."
+  @doc "Makes one device-token poll using `:client_id` and `:device_code`."
   @spec device_token(Client.t(), keyword()) :: {:ok, Token.t()} | {:error, Error.t()}
   def device_token(client, options),
     do:
@@ -146,18 +161,30 @@ defmodule ExFattureincloud.OAuth do
     end
   end
 
+  @spec parse_token(term()) :: {:ok, Token.t()} | {:error, Error.t()}
   defp parse_token(%{"access_token" => access, "expires_in" => expires} = data)
        when is_binary(access) and access != "" and is_integer(expires) and expires > 0 do
-    {:ok,
-     %Token{
-       access_token: access,
-       refresh_token: data["refresh_token"],
-       token_type: data["token_type"] || "bearer",
-       expires_in: expires,
-       expires_at: System.system_time(:second) + expires
-     }}
+    refresh = data["refresh_token"]
+    type = data["token_type"]
+
+    if optional_string?(refresh) and optional_string?(type) do
+      {:ok,
+       %Token{
+         access_token: access,
+         refresh_token: refresh,
+         token_type: type || "bearer",
+         expires_in: expires,
+         expires_at: System.system_time(:second) + expires
+       }}
+    else
+      invalid_token()
+    end
   end
 
-  defp parse_token(_),
+  defp parse_token(_), do: invalid_token()
+
+  defp optional_string?(value), do: is_nil(value) or (is_binary(value) and value != "")
+
+  defp invalid_token,
     do: {:error, %Error{kind: :protocol, message: "invalid OAuth token response"}}
 end

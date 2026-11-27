@@ -11,10 +11,16 @@ defmodule ExFattureincloud.Pagination do
         path: [company_id: 123], query: [per_page: 100])
       |> Enum.take(10)
   """
-  alias ExFattureincloud.{API, Error, Operations}
+  alias ExFattureincloud.{API, Client, Error, Operations, Response}
 
-  @doc "Lazily emits tagged results and halts after the first error."
-  @spec stream(ExFattureincloud.Client.t(), atom() | String.t(), keyword()) :: Enumerable.t()
+  @doc """
+  Lazily emits tagged results and halts after the first error.
+
+  Accepts the same path and query options as `ExFattureincloud.API.call/3`.
+  The initial page defaults to 1. Raises `ArgumentError` if the operation
+  does not support pagination or the initial page is invalid.
+  """
+  @spec stream(Client.t(), Operations.id(), API.options()) :: Enumerable.t()
   def stream(client, operation, options \\ []) do
     operation |> Operations.get() |> ensure_paginated!()
     query = options |> Keyword.get(:query, []) |> Map.new(fn {k, v} -> {to_string(k), v} end)
@@ -27,13 +33,13 @@ defmodule ExFattureincloud.Pagination do
     )
   end
 
-  @doc "Lazily emits items and raises an Error when a page fails."
-  @spec stream!(ExFattureincloud.Client.t(), atom() | String.t(), keyword()) :: Enumerable.t()
+  @doc "Lazily emits items and raises `ExFattureincloud.Error` when a page fails."
+  @spec stream!(Client.t(), Operations.id(), API.options()) :: Enumerable.t()
   def stream!(client, operation, options \\ []) do
     client |> stream(operation, options) |> Stream.map(&unwrap_item!/1)
   end
 
-  @spec ensure_paginated!(map() | nil) :: :ok
+  @spec ensure_paginated!(Operations.descriptor() | nil) :: :ok
   defp ensure_paginated!(%{paginated: true}), do: :ok
 
   defp ensure_paginated!(_operation),
@@ -44,9 +50,9 @@ defmodule ExFattureincloud.Pagination do
   defp ensure_page!(_page), do: raise(ArgumentError, "page must be a positive integer")
 
   @spec fetch_page(
-          ExFattureincloud.Client.t(),
-          atom() | String.t(),
-          keyword(),
+          Client.t(),
+          Operations.id(),
+          API.options(),
           map(),
           pos_integer() | :done
         ) :: tuple()
@@ -57,7 +63,7 @@ defmodule ExFattureincloud.Pagination do
     client |> API.call(operation, options) |> page_result(current)
   end
 
-  @spec page_result(ExFattureincloud.Response.result(), pos_integer()) :: tuple()
+  @spec page_result(Response.result(), pos_integer()) :: tuple()
   defp page_result({:ok, %{data: items, pagination: pagination}}, current) when is_list(items),
     do: current |> next_page(items, pagination) |> page_items(items)
 

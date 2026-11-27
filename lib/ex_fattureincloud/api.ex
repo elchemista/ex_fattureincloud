@@ -10,13 +10,30 @@ defmodule ExFattureincloud.API do
       ExFattureincloud.call(client, :list_issued_documents,
         path: [company_id: 123], query: [type: "invoice", per_page: 50])
 
-  `Operations.all/0` exposes the complete generated operation catalogue.
+  `ExFattureincloud.Operations.all/0` exposes the complete operation catalog.
   """
-  alias ExFattureincloud.{Error, Operations, Transport}
+  alias ExFattureincloud.{Client, Error, Operations, Response, Transport}
 
-  @doc "Validates an operation's parameters against the pinned contract and sends its request."
-  @spec call(ExFattureincloud.Client.t(), atom() | String.t(), keyword()) ::
-          ExFattureincloud.Response.result()
+  @typedoc "A path argument, supplied as a positive integer ID or a string segment."
+  @type path_parameter :: pos_integer() | String.t()
+  @typedoc "Path or query parameters with atom or string keys."
+  @type parameters :: keyword() | %{optional(atom() | String.t()) => term()}
+  @typedoc "Operation arguments passed to the dispatcher."
+  @type options :: [
+          path: parameters(),
+          query: parameters(),
+          body: map() | nil,
+          multipart: list()
+        ]
+
+  @doc """
+  Validates an operation's parameters and sends its request.
+
+  Use `:path` for the parameters required by the route and `:query` for URL
+  query parameters. Use `:body` for a JSON envelope or `:multipart` for upload
+  fields as specified by the operation.
+  """
+  @spec call(Client.t(), Operations.id(), options()) :: Response.result()
   def call(client, operation, options \\ []) do
     with {:ok, spec} <- fetch_operation(operation),
          :ok <- known_options(options),

@@ -2,6 +2,8 @@ defmodule ExFattureincloudTest do
   use ExUnit.Case, async: true
   alias ExFattureincloud.{Client, Error, User}
 
+  doctest ExFattureincloud
+
   test "immutable clients do not expose credentials through inspection" do
     client = Client.new(token: "super-secret", req_options: [headers: [{"x-secret", "hidden"}]])
     refute inspect(client) =~ "super-secret"

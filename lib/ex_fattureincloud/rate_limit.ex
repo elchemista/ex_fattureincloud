@@ -2,15 +2,17 @@ defmodule ExFattureincloud.RateLimit do
   @moduledoc "Parses hourly/monthly quotas and Retry-After (seconds or HTTP date)."
   defstruct [:hourly_remaining, :hourly_limit, :monthly_remaining, :monthly_limit, :retry_after]
 
+  @typedoc "Quota counters and delay in seconds. Missing or invalid values are `nil`."
   @type t :: %__MODULE__{
-          hourly_remaining: integer() | nil,
-          hourly_limit: integer() | nil,
-          monthly_remaining: integer() | nil,
-          monthly_limit: integer() | nil,
+          hourly_remaining: non_neg_integer() | nil,
+          hourly_limit: non_neg_integer() | nil,
+          monthly_remaining: non_neg_integer() | nil,
+          monthly_limit: non_neg_integer() | nil,
           retry_after: non_neg_integer() | nil
         }
 
-  @spec from_headers(map() | list()) :: t()
+  @doc "Reads quota and Retry-After values from a case-insensitive map or list of HTTP headers."
+  @spec from_headers(map() | [{String.t() | atom(), String.t() | [String.t()]}]) :: t()
   def from_headers(headers) do
     headers =
       Map.new(headers, fn {key, value} -> {String.downcase(to_string(key)), List.wrap(value)} end)
