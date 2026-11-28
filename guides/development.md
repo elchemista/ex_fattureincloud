@@ -18,11 +18,23 @@ environment. `mix quality` checks formatting, compiles, runs strict Credo,
 and runs Dialyzer in the development environment. Dialyxir caches its PLTs
 under `_build/dev/plts`. The first analysis on a runtime builds those tables.
 
-Tests exercise Req with local mocks. They use no Fatture in Cloud credentials,
-create no documents, and send no invoices. Plug and OpenApiSpex are test
-dependencies. Credo, Dialyxir, and ExDoc are development dependencies.
+The default test suite exercises Req with local mocks. It uses no Fatture in
+Cloud credentials, creates no documents, and sends no invoices. Plug and
+OpenApiSpex are test dependencies. Credo, Dialyxir, and ExDoc are development
+dependencies.
 The [SDK compatibility guide](sdk-parity.md) records which provider behavior
 the suite exercises.
+
+## Live read-only test
+
+Run this file explicitly with an existing access token in `FIC_ACCESS_TOKEN`.
+The test uses only `GET /user/info` and `GET /user/companies` on the official
+HTTPS API. It checks the response structure and keeps credentials and response
+contents out of its reports. The default suite and CI omit this file.
+
+```sh
+mix test scripts/live/read_only_test.exs
+```
 
 ## OpenAPI contract tests
 
