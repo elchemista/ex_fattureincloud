@@ -112,8 +112,8 @@ spec, compare its contract before removing the extension.
 
 ## GitHub Actions
 
-The CI workflow runs on pull requests, pushes to `main` including merges, and
-manual dispatch. Every job runs on Elixir 1.19 / OTP 28 and Elixir 1.20 / OTP 29.
+The CI workflow runs its jobs only after a pull request is merged into `main`.
+Every job runs on Elixir 1.19 / OTP 28 and Elixir 1.20 / OTP 29.
 
 | Job | Checks |
 | --- | --- |
